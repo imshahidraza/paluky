@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Paluky: captions for your videos</title>
+  <link rel="icon" href="/static/img/icon.png">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <a class="skip" href="#view" data-skip>Skip to the main part</a>
+  <header class="top">
+    <a class="brand" href="#/"><img src="/static/img/logo.png" alt="Paluky home" width="116" height="40"></a>
+    <nav class="menu" aria-label="Main">
+      <a href="#/" data-nav="home">Home</a>
+      <a href="#/videos" data-nav="videos">Your videos</a>
+      <a href="#/how" data-nav="how">How it works</a>
+    </nav>
+    <p class="pill" id="machine">Checking your computer</p>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript><p class="plain-note">Paluky needs JavaScript. Turn it on and reload this page.</p></noscript>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
