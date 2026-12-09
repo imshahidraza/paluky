@@ -44,10 +44,11 @@ def main() -> int:
 
     import uvicorn
 
-    from . import hardware, projects
+    from . import hardware, projects, settings
     from .server import app
 
     config.PROJECTS.mkdir(parents=True, exist_ok=True)
+    settings.forget_old()
     projects.recover()
     address = f"http://127.0.0.1:{args.port}"
     print(f"\n  Paluky {__version__}\n  {hardware.summary()['text']}\n\n  Open {address}\n  Press Ctrl+C to stop.\n",

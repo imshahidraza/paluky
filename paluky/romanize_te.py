@@ -97,3 +97,8 @@ def _word(word: str) -> str:
 def romanize(text: str) -> str:
     """Telugu in, Roman out. Anything that isn't Telugu (English words, numbers, punctuation) is left as it is."""
     return _TELUGU.sub(lambda m: _word(m.group()), text)
+
+
+def romanize_letters(text: str) -> str:
+    """Like romanize, but purely letter by letter: no list of English words."""
+    return _TELUGU.sub(lambda m: _letters(m.group()), text)

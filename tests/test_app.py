@@ -36,7 +36,9 @@ def add(path, speech="hinglish", script="latin", name=None):
 
 def test_config():
     c = client.get("/api/config").json()
-    assert len(c["languages"]) == 4 and len(c["styles"]["presets"]) == 7 and c["fake"] is True
+    assert len(c["languages"]) == 4 and len(c["styles"]["presets"]) == 11 and c["fake"] is True
+    assert "helper" in c and "english" in c["models"] and c["styles"]["impact"]["fonts"]
+    assert "groq" not in str(c).lower()
 
 
 def test_video_to_captions_to_export(clip):
@@ -174,3 +176,81 @@ def test_pages_and_files_are_served():
                  "/static/vendor/jassub/jassub-worker.wasm", "/fonts/Anton-Regular.ttf", "/favicon.ico"):
         assert client.get(path).status_code == 200, path
     assert client.get("/static/../paluky/config.py").status_code == 404
+
+
+def test_telugu_and_english_with_a_special_word(clip):
+    p = add(clip, "telugu", "mixed")
+    assert p["status"] == "ready", p["error"]
+    assert p["writing"] == "telugu" and p["style"]["preset"] == "spotlight" and p["style"]["impact"] is True
+    keys = [w["w"] for c in p["captions"] for w in c["words"] if w.get("key")]
+    assert keys and ("Bebas Neue" in p["ass"] or "Timmana" in p["ass"])
+    # what was picked can be asked for again, and nothing is changed by asking
+    picked = client.post(f"/api/projects/{p['id']}/pick").json()
+    assert picked["by"] == "rules" and picked["keys"]
+    ids = {c["id"] for c in p["captions"]}
+    assert all(cid in ids and isinstance(word, int) for cid, word in picked["keys"])
+    assert client.get(f"/api/projects/{p['id']}").json()["rev"] == p["rev"]
+    # choosing a plain look keeps the marks for later, and draws nothing special
+    plain = client.put(f"/api/projects/{p['id']}", json={"style": {**p["style"], "impact": False},
+                                                         "captions": p["captions"]}).json()
+    assert "Bebas" not in plain["ass"] and any(w.get("key") for c in plain["captions"] for w in c["words"])
+
+
+def test_a_video_saved_by_the_older_version_opens(clip):
+    p = add(clip, "english", "latin")
+    old = {k: v for k, v in p["style"].items() if not k.startswith("impact")}
+    projects.update(p["id"], style={**old, "preset": "pop"}, engine="groq")
+    again = client.get(f"/api/projects/{p['id']}")
+    assert again.status_code == 200 and again.json()["style"]["impact"] is False
+    assert client.post(f"/api/projects/{p['id']}/export").status_code == 200
+    assert jobs.wait(p["id"], 120)
+    assert client.get(f"/api/projects/{p['id']}").json()["export"]["current"]
+
+
+def test_nothing_online_is_left():
+    assert client.put("/api/settings/groq", json={"key": "x"}).status_code in (404, 405)
+
+
+def test_only_known_speech_models(clip):
+    before = len(projects.every())
+    with open(clip, "rb") as f:
+        r = client.post("/api/projects/upload", files={"file": ("a.mp4", f)},
+                        data={"speech": "english", "script": "latin", "model": "own-000000000000"})
+    assert r.status_code == 400 and "list" in r.json()["detail"] and len(projects.every()) == before
+
+
+def test_a_model_of_your_own(clip, tmp_path):
+    mine = tmp_path / "my-whisper"
+    mine.mkdir()
+    (mine / "config.json").write_text('{"alignment_heads": [[1, 0]], "lang_ids": [1]}')
+    for name in ("model.bin", "tokenizer.json", "vocabulary.json"):
+        (mine / name).write_text("{}")
+    r = client.post("/api/settings/models", json={"source": str(mine)})
+    assert r.status_code == 200, r.text
+    key = r.json()["key"]
+    assert r.json()["models"][key] == {"ready": True, "name": "my-whisper", "download_gb": 0, "own": True,
+                                       "source": str(mine.resolve())}
+    with open(clip, "rb") as f:
+        made = client.post("/api/projects/upload", files={"file": ("a.mp4", f)},
+                           data={"speech": "telugu", "script": "mixed", "model": key}).json()
+    assert jobs.wait(made["id"], 90)
+    assert client.get(f"/api/projects/{made['id']}").json()["model"] == key
+    assert client.delete(f"/api/settings/models/{key}").status_code == 200
+    assert (mine / "model.bin").is_file()                           # the person's folder is never touched
+    assert client.delete("/api/settings/models/english").status_code == 400
+    bad = client.post("/api/settings/models", json={"source": "not a model"})
+    assert bad.status_code == 400 and "maker/model-name" in bad.json()["detail"]
+
+
+def test_choosing_a_helper_that_is_not_there(monkeypatch):
+    monkeypatch.setenv("PALUKY_OLLAMA_URL", "http://127.0.0.1:9")
+    assert client.get("/api/helper").json()["running"] is False
+    assert client.put("/api/settings/helper", json={"model": "made-up"}).status_code == 400
+    assert client.put("/api/settings/helper", json={"model": ""}).status_code == 200
+
+
+def test_other_websites_cannot_change_settings():
+    r = client.put("/api/settings/helper", json={"model": ""}, headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    r = client.post("/api/settings/models", json={"source": "a/b"}, headers={"Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403

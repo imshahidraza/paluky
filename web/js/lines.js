@@ -1,7 +1,7 @@
 // The "Words" tab: every caption line, editable like a text editor. Enter cuts a line in two, Backspace at the start
 // joins it to the one above.
 import { h, toast, clock } from './ui.js';
-import { lineText, tokens, retime, splitLine, joinLines, moveLine, lineAt, newId } from './words.js';
+import { lineText, tokens, retime, splitLine, joinLines, moveLine, lineAt, newId, setKey } from './words.js';
 
 const growsByItself = CSS.supports('field-sizing', 'content');
 
@@ -22,7 +22,8 @@ export function linesPane(ed) {
   const element = h('div', { class: 'pane', role: 'tabpanel' },
     h('div', { class: 'tools' }, undo, redo, h('button', { type: 'button', class: 'btn small', onClick: () => addLine() }, 'Add line'), findButton),
     findForm, list,
-    h('p', { class: 'hint' }, 'Type to fix words. Enter cuts a line at the cursor. Backspace at the start joins it to the line above.'));
+    h('p', { class: 'hint' }, 'Type to fix words. Enter cuts a line at the cursor. Backspace at the start joins it to the line above. '
+      + 'A word that was missed can also be added on the timeline. Space plays or pauses, ← → move 2 seconds, ↑ ↓ change the volume.'));
 
   let rows = [];
   let drawing = false;
@@ -105,7 +106,9 @@ export function linesPane(ed) {
     }
     if (count) {
       ed.apply(null, 'captions', () => {
-        for (const [line, text] of changes) line.words = retime(line.words, text, line.s, line.e).slice(0, 60);
+        for (const [line, text] of changes) {
+          line.words = retime(line.words, text, line.s, line.e, ed.style.no_punct).slice(0, 60);
+        }
         for (let i = ed.captions.length - 1; i >= 0; i -= 1) if (!ed.captions[i].words.length) ed.captions.splice(i, 1);
       });
       draw();
@@ -131,19 +134,43 @@ export function linesPane(ed) {
   }
 
   function row(line) {
-    const jump = h('button', { type: 'button', class: 'jump', title: 'Show this line in the video', onClick: () => ed.seek(line.s + Math.min(0.25, (line.e - line.s) / 2)) }, clock(line.s, true));
+    // far enough into the line to be inside it, or, with a special word, to see it after it has arrived
+    const inside = () => line.s + (ed.style.impact && line.words.some((w) => w.key) ? Math.min(0.85, (line.e - line.s) * 0.8)
+      : Math.min(0.25, (line.e - line.s) / 2));
+    const jump = h('button', { type: 'button', class: 'jump', title: 'Show this line in the video', onClick: () => ed.seek(inside()) }, clock(line.s, true));
     const area = h('textarea', { rows: '1', maxlength: '400', spellcheck: 'false', 'aria-label': `Caption at ${clock(line.s, true)}`, value: lineText(line) });
     if (growsByItself) area.style.fieldSizing = 'content';
     else area.rows = Math.max(1, Math.ceil(area.value.length / 34));
     let base = line.words;
+    // the special word of this line: shown as a small mark, chosen in the row's extra controls
+    const mark = h('span', { class: 'key-mark', hidden: true });
+    const special = h('select', { 'aria-label': 'Special word in this line' });
+    special.addEventListener('change', () => {
+      ed.apply(null, 'captions', () => setKey(line.words, Number(special.value)));
+      ed.settle();
+      base = line.words.map((w) => ({ ...w }));
+      showKey();
+    });
+    function showKey() {
+      const at = line.words.findIndex((w) => w.key);
+      special.replaceChildren(h('option', { value: '-1' }, 'None'), ...line.words.map((w, i) => h('option', { value: String(i) }, w.w)));
+      special.value = String(at);
+      mark.hidden = !ed.style.impact || at < 0;
+      mark.textContent = at < 0 ? '' : line.words[at].w;
+    }
+    showKey();
     area.addEventListener('focus', () => {
+      showKey();
       base = line.words.map((w) => ({ ...w }));
       const t = ed.time();
       if (!ed.playing() && (t < line.s || t >= line.e)) jump.click();
     });
     area.addEventListener('input', () => {
       if (/\n/.test(area.value)) area.value = area.value.replace(/\n+/g, ' ');
-      ed.apply(`text:${line.id}`, 'captions', () => { line.words = retime(base, area.value, line.s, line.e).slice(0, 60); });
+      ed.apply(`text:${line.id}`, 'captions', () => {
+        line.words = retime(base, area.value, line.s, line.e, ed.style.no_punct).slice(0, 60);
+      });
+      showKey();
     });
     area.addEventListener('keydown', (e) => {
       if (e.isComposing) return;                      // typing Hindi or Telugu with an input method
@@ -167,8 +194,9 @@ export function linesPane(ed) {
       h('input', { type: 'number', step: '0.1', min: '0', value: value.toFixed(2), onChange: (e) => set(parseFloat(e.target.value)) }));
     const keep = (e) => e.preventDefault();           // buttons mustn't take the cursor out of the line
     const action = (label, fn) => h('button', { type: 'button', class: 'btn small', onMousedown: keep, onClick: fn }, label);
-    return h('li', { class: 'line-row' }, jump, area,
+    return h('li', { class: 'line-row' }, jump, area, mark,
       h('div', { class: 'line-more' },
+        ed.style.impact ? h('label', {}, 'Special word', special) : null,
         timeBox('Start', line.s, (v) => setTimes(line, v, NaN)),
         timeBox('End', line.e, (v) => setTimes(line, NaN, v)),
         action('Cut in two', () => cut(line, tokens(area.value.slice(0, area.selectionStart)).length || Math.ceil(line.words.length / 2))),

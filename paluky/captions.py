@@ -1,7 +1,8 @@
 """Turns a long list of timed words into captions short enough to read, and checks captions edited on screen.
 
-A word:    {"w": text, "s": start second, "e": end second}
-A caption: {"id": str, "s": start, "e": end, "words": [word, ...]}
+A word:    {"w": text, "s": start second, "e": end second, "key": true on the special word of a key line, and
+           "typed": true on a word whose punctuation the person typed while "Remove punctuation" was on}
+A caption: {"id": str, "s": start, "e": end, "words": [word, ...]}   (at most one key word in it)
 """
 import math
 import uuid
@@ -29,7 +30,11 @@ def clean_words(words: list) -> list:
         if not text:
             continue
         start = max(0.0, float(w.get("s", 0)))
-        out.append({"w": text, "s": start, "e": max(start, float(w.get("e", start)))})
+        word = {"w": text, "s": start, "e": max(start, float(w.get("e", start)))}
+        for mark in ("key", "typed"):
+            if w.get(mark):
+                word[mark] = True
+        out.append(word)
     out.sort(key=lambda w: w["s"])
     for i, w in enumerate(out):
         following = out[i + 1]["s"] if i + 1 < len(out) else math.inf
@@ -38,8 +43,19 @@ def clean_words(words: list) -> list:
     return out
 
 
+def one_key(words: list) -> list:
+    """Only the first special word of a line stays special."""
+    seen = False
+    for w in words:
+        if w.get("key"):
+            if seen:
+                del w["key"]
+            seen = True
+    return words
+
+
 def _caption(words: list) -> dict:
-    return {"id": new_id(), "s": words[0]["s"], "e": words[-1]["e"], "words": words}
+    return {"id": new_id(), "s": words[0]["s"], "e": words[-1]["e"], "words": one_key(words)}
 
 
 def split(words: list, max_words: int = 4, max_letters: int = 32) -> list:
@@ -110,7 +126,11 @@ def check(captions, duration: float) -> list:
             text = " ".join(w["w"].split())[:MAX_LETTERS]
             if text:
                 s = _number(w.get("s"), 0, top)
-                words.append({"w": text, "s": s, "e": _number(w.get("e"), s, top)})
+                word = {"w": text, "s": s, "e": _number(w.get("e"), s, top)}
+                for mark in ("key", "typed"):
+                    if w.get(mark) is True:
+                        word[mark] = True
+                words.append(word)
         if not words:
             continue                                  # every word removed: the caption goes too
         s = _number(c.get("s"), 0, top)
@@ -119,7 +139,7 @@ def check(captions, duration: float) -> list:
         if not cid.isalnum() or cid in seen:
             cid = new_id()
         seen.add(cid)
-        out.append({"id": cid, "s": s, "e": e, "words": words})
+        out.append({"id": cid, "s": s, "e": e, "words": one_key(words)})
     out.sort(key=lambda c: c["s"])
     for a, b in zip(out, out[1:]):
         if a["e"] > b["s"]:

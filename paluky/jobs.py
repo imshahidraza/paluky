@@ -5,7 +5,8 @@ import logging
 import threading
 import time
 
-from . import captions, groq, languages, media, models, projects, speech, styles, subtitles, youtube
+from . import (captions, impact, languages, letters, media, models, ollama, projects, speech, styles, subtitles,
+               youtube)
 
 log = logging.getLogger("paluky")
 
@@ -29,6 +30,12 @@ def view(pid: str):
 def busy(pid: str) -> bool:
     with _cond:
         return pid in _state
+
+
+def working() -> bool:
+    """Whether captions are being made right now (the speech model has the memory)."""
+    with _cond:
+        return any(s["kind"] == "make" and s["state"] == "running" for s in _state.values())
 
 
 def add(pid: str, kind: str) -> bool:
@@ -101,7 +108,7 @@ def _loop() -> None:
                 _stopped(pid, kind)
             else:
                 known = isinstance(e, (media.MediaError, models.ModelError, speech.SpeechError, youtube.LinkError,
-                                       groq.GroqError, ValueError))
+                                       ValueError))
                 if not known:
                     log.exception("job %s failed", kind)
                 text = str(e) if known else f"Something went wrong: {e}"
@@ -156,34 +163,62 @@ def _make(pid: str, say, stop) -> None:
     if not info["acodec"]:
         raise media.MediaError("This video has no sound, so there is nothing to write captions from.")
     mode = languages.mode(p["speech"], p["script"])
-    engine = p.get("engine", "local")
-    if engine == "local" and not speech.fake() and not models.ready(mode["model"]):
-        say("Downloading the speech model, first time only", 0)
-        models.install(mode["model"], lambda v, text: say(text, v), stop)
+    chosen = p.get("model", "")
+    if not speech.fake():
+        for key in speech.models_for(p["speech"], p["script"], chosen):
+            if not models.ready(key):
+                say("Downloading the speech model, first time only", 0)
+                models.install(key, lambda v, text: say(text, v), stop)
+            _check(stop)
     _check(stop)
 
     audio = home / "audio.pcm"
     try:
         say("Getting the sound", 0)
         media.sound(source, audio, info["duration"], lambda v: say("Getting the sound", v), stop)
-        say("Loading the speech model" if engine == "local" else "Sending the sound to Groq", 0)
-        used = {"text": "Listening and writing captions" if engine == "local" else "Groq is writing the captions"}
+        try:
+            media.wave_from_pcm(audio, home / "wave.bin")      # the timeline's picture of the sound
+        except (OSError, ValueError, MemoryError):
+            log.warning("the sound wave couldn't be made now; the editor will try again", exc_info=True)
+        say("Loading the speech model", 0)
 
         def ready(device, why):
-            used["text"] = ("Writing captions on the graphics card" if device == "cuda"
-                            else "Writing captions on the processor (slower)")
-            say(used["text"], 0)
+            log.info("speech model running on %s %s", device, why)      # for the black window, not the screen
+            say("Writing captions", 0)
 
         words = speech.transcribe(audio, p["speech"], p["script"], info["duration"], home,
-                                  lambda v: say(used["text"], v), ready, stop, engine)
+                                  lambda v: say("Writing captions", v), ready, stop, chosen)
     finally:
         audio.unlink(missing_ok=True)
     _check(stop)
+    notes = []
+    helper = ollama.chosen()                       # the speech model's process has ended, so its memory is free
+    loaded = ""
+    if helper and mode.get("letters") and words:
+        say("Your AI is checking the letters", 0)
+        loaded = helper
+        try:
+            words = letters.repair_with_ai(words, helper, lambda v: say("Your AI is checking the letters", v), stop)
+        except ollama.HelperError as e:
+            notes.append(f"{e} The letters were checked with Paluky's own list only.")
+            helper = ""
+        _check(stop)
     style = styles.check(p["style"], mode["writing"])
     limit = 22 if p["height"] > p["width"] else 38
     made = captions.split(words, style["max_words"], limit)
-    notice = "" if made else "No speech was found in this video. Check that the right spoken language is chosen."
-    projects.update(pid, captions=made, style=style, status="ready", notice=notice, rev=p["rev"] + 1)
+    if style["impact"] and made:
+        say("Choosing the special words", 0)
+        picked, note = impact.choose(made, style["impact_often"], helper,
+                                     lambda v: say("Choosing the special words", v), stop)
+        impact.mark(made, picked)
+        notes.append(note)
+        _check(stop)
+    if loaded:
+        ollama.release(loaded)                     # give its memory back for the next video
+    if not made:
+        notes = ["No speech was found in this video. Check that the right spoken language is chosen."]
+    projects.update(pid, captions=made, style=style, status="ready", notice=" ".join(n for n in notes if n)[:600],
+                    rev=p["rev"] + 1)
 
 
 def _export(pid: str, say, stop) -> None:

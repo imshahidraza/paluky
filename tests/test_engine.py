@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from paluky import captions, languages, romanize_te, styles, subtitles, youtube
+from paluky import captions, languages, romanize_te, speech, styles, subtitles, youtube
 
 
 def words(text, step=0.4, start=0.0):
@@ -140,9 +140,15 @@ def test_font_files_are_present():
 
 
 # ---------- languages ----------
-def test_the_seven_choices():
-    assert sum(len(l["scripts"]) for l in languages.catalogue()) == 7
+def test_the_eight_choices():
+    assert sum(len(l["scripts"]) for l in languages.catalogue()) == 8
     assert languages.mode("hinglish", "mixed")["mixed"] is True
+    both = languages.mode("telugu", "mixed")
+    assert both["writing"] == "telugu" and set(both["turns"]) == {"en", "te"}
+    # one model of the person's own listens to everything; otherwise the two suggested ones take turns
+    assert languages.suggested("telugu", "mixed") == ["english", "telugu"]
+    assert speech.models_for("telugu", "mixed", "own-abc") == ["own-abc"]
+    assert speech.models_for("telugu", "mixed") == ["english", "telugu"]
     with pytest.raises(ValueError):
         languages.mode("english", "native")
 

@@ -1,7 +1,10 @@
 // The "Style" tab: ready-made looks, then every setting on its own.
-import { h, toast } from './ui.js';
+import { h, toast, helperPicker } from './ui.js';
 
 const faces = new Set();
+
+// two words that show off a special word, for the sample pictures of those looks
+const KEY_SAMPLE = { latin: ['the', 'secret'], devanagari: ['बड़ा', 'राज़'], telugu: ['పెద్ద', 'రహస్యం'] };
 
 /** Make a caption font usable in the page, under the name pk-<key>. */
 function family(font) {
@@ -14,7 +17,7 @@ function family(font) {
 
 export function looksPane(ed) {
   const element = h('div', { class: 'pane style-pane', role: 'tabpanel' });
-  const { presets, fonts, animations } = ed.config.styles;
+  const { presets, fonts, animations, impact } = ed.config.styles;
   const usable = fonts.filter((f) => f.scripts.includes(ed.writing));
 
   function set(tag, patch, what = 'style') {
@@ -25,7 +28,7 @@ export function looksPane(ed) {
   function sample(style) {
     const box = h('span', { class: 'look' });
     const font = fonts.find((f) => f.key === style.font);
-    const words = ed.sample.split(' ').slice(0, 2);
+    const words = style.impact ? KEY_SAMPLE[ed.writing] : ed.sample.split(' ').slice(0, 2);
     const first = h('span', {}, words[0]);
     const second = h('em', {}, words[1] || '');
     const line = h('span', {}, first, ' ', second);
@@ -40,7 +43,28 @@ export function looksPane(ed) {
     if (style.animation === 'box') second.style.background = style.highlight;
     else if (style.animation !== 'none') second.style.color = style.highlight;
     if (style.background) Object.assign(line.style, { background: `${style.bg_color}cc`, padding: '0 6px' });
+    if (style.impact) special(box, second, style);
     return box;
+  }
+
+  /** Show a look's special word the way it will come out: its own lettering, bigger, in its colour. */
+  function special(box, word, style) {
+    const face = impact.fonts.find((f) => f.key === style.impact_font).faces[ed.writing];
+    box.classList.add('has-key', `effect-${style.impact_effect}`);
+    box.classList.toggle('own', style.impact_place === 'own');
+    Object.assign(word.style, {
+      fontFamily: `${family(fonts.find((f) => f.key === face))}, var(--ui)`,
+      fontSize: `${Math.min(1.75, style.impact_size / 130)}em`,
+      color: style.impact_effect === 'sticker' ? ink(style.impact_color) : style.impact_color,
+      textTransform: style.impact_upper ? 'uppercase' : 'none',
+    });
+    word.style.setProperty('--key', style.impact_color);
+  }
+
+  /** Black or white, whichever reads better on this colour (the same rule the exported video follows). */
+  function ink(colour) {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16));
+    return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? '#000' : '#fff';
   }
 
   function slider(label, key, min, max, step, show = (v) => v, what = 'style') {
@@ -81,20 +105,65 @@ export function looksPane(ed) {
     return h('label', { class: 'switch' }, h('span', {}, label), input);
   }
 
+  /** Punctuation is a matter of the words, not of the look: it stays as chosen when the look changes. */
+  function punctuation() {
+    const input = h('input', { type: 'checkbox', checked: ed.style.no_punct, role: 'switch' });
+    input.addEventListener('change', () => {
+      ed.apply(null, 'style', () => { ed.style.no_punct = input.checked; });
+      ed.settle();
+    });
+    return [h('label', { class: 'switch' }, h('span', {}, 'Remove punctuation'), input),
+      h('p', { class: 'fine' }, 'Hides , . ? ! and similar marks in the video and caption files. A mark you type while this is on stays.')];
+  }
+
   function choose(preset) {
-    const style = { ...preset.styles[ed.writing] };
+    const style = { ...preset.styles[ed.writing], no_punct: ed.style.no_punct };
     const recut = style.max_words !== ed.style.max_words;
     ed.apply(null, recut ? 'resplit' : 'style', () => Object.assign(ed.style, style));
     ed.settle();
     draw();
+    ed.impactChanged();
     if (recut) toast('Lines were re-cut to suit this look. Undo brings them back.');
+    if (style.impact && !ed.keyed()) ed.pick();
   }
+
+  /** The special word on key lines: its looks, how often it comes, and who picks it. */
+  function specialWords() {
+    const on = h('input', { type: 'checkbox', checked: ed.style.impact, role: 'switch' });
+    on.addEventListener('change', () => {
+      set(null, { impact: on.checked });
+      ed.settle();
+      draw();
+      ed.impactChanged();
+      if (on.checked && !ed.keyed()) ed.pick();
+    });
+    const head = h('label', { class: 'switch' }, h('span', {}, 'Make main words stand out'), on);
+    if (!ed.style.impact) {
+      return [head, h('p', { class: 'fine' }, 'One word on a main line gets its own lettering and movement. The other lines stay simple.')];
+    }
+    const faces = impact.fonts.map((f) => [f.key, f.name]);
+    const keys = (list) => list.map((o) => [o.key, o.label]);
+    return [head,
+      pick('Lettering', 'impact_font', faces),
+      pick('Movement', 'impact_effect', keys(impact.effects)),
+      pick('Where', 'impact_place', keys(impact.places)),
+      slider('Size', 'impact_size', 100, 320, 5, (v) => `${v}%`),
+      h('div', { class: 'swatches' }, colour('Special word', 'impact_color')),
+      capitals() ? toggle('Capital letters', 'impact_upper') : null,
+      pick('How often', 'impact_often', keys(impact.often)),
+      h('p', { class: 'fine' }, 'To choose a line’s word yourself, use the Words tab. After changing How often, pick the words again.'),
+      h('h3', {}, 'Who picks the words'),
+      helperPicker(ed.config),
+      h('button', { type: 'button', class: 'btn small', onClick: () => ed.pick() }, 'Pick the words again')];
+  }
+
+  const capitals = () => ed.writing === 'latin' || ed.script === 'mixed';
 
   const group = (title, ...children) => h('section', { class: 'group' }, h('h2', {}, title), ...children);
 
+
   function draw() {
     const scroll = element.scrollTop;
-    const capitals = ed.writing === 'latin' || ed.script === 'mixed';
     element.replaceChildren(
       group('Ready-made looks', h('div', { class: 'presets' }, presets.map((p) => h('button', {
         type: 'button', class: 'preset', 'data-key': p.key, 'aria-pressed': String(p.key === ed.style.preset), onClick: () => choose(p),
@@ -104,7 +173,9 @@ export function looksPane(ed) {
         slider('Size', 'size', 2.5, 18, 0.5),
         slider('Words per line', 'max_words', 1, 12, 1, (v) => v, 'resplit'),
         pick('Movement', 'animation', animations.map((a) => [a.key, a.label])),
-        capitals ? toggle('Capital letters', 'uppercase') : null),
+        capitals() ? toggle('Capital letters', 'uppercase') : null,
+        punctuation()),
+      group('Special word in key lines', ...specialWords()),
       group('Colours',
         h('div', { class: 'swatches' }, colour('Text', 'color'), colour('Spoken word', 'highlight'), colour('Outline', 'outline_color')),
         slider('Outline', 'outline', 0, 100, 1),

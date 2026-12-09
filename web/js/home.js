@@ -1,5 +1,6 @@
 // The home screen: add a video, see your videos, and what Paluky does.
 import { h, api, toast, store, clock, percent, bar, languagePicker } from './ui.js';
+import { addDepth } from './depth.js';
 
 const VIDEO = /\.(mp4|mov|mkv|webm|avi|m4v|flv|wmv|mpg|mpeg|3gp|ts|mts)$/i;
 const WORDS = [['English', 'en'], ['हिन्दी', 'hi'], ['తెలుగు', 'te'], ['Hinglish', 'en']];
@@ -30,17 +31,23 @@ function maker(config, onAdded) {
   const note = h('p', { class: 'fine' });
   const problem = h('p', { class: 'form-error', role: 'alert' });
   const picker = languagePicker(config, store.get('language', { speech: 'hinglish', script: 'latin' }), (value) => {
-    store.set('language', { speech: value.speech, script: value.script, engine: value.wanted });
+    store.set('language', { speech: value.speech, script: value.script, picks: value.picks });
     problem.textContent = '';
     describe();
   });
 
   function describe() {
-    const model = config.models[picker.value().model];
+    const needed = picker.value().needs.map((k) => config.models[k]);
+    const missing = needed.filter((m) => !m.ready);
+    const size = Math.round(missing.reduce((n, m) => n + m.download_gb, 0) * 10) / 10;
     if (config.fake) note.textContent = 'Test mode: captions are made-up sample text.';
-    else if (picker.value().engine === 'groq') note.textContent = '';
-    else if (model.ready) note.textContent = 'The speech model for this choice is already on this computer.';
-    else note.textContent = `The first video in this choice downloads its speech model once (about ${model.download_gb} GB).`;
+    else if (!missing.length) {
+      note.textContent = needed.length > 1 ? 'The speech models for this choice are already on this computer.'
+        : 'The speech model for this choice is already on this computer.';
+    } else {
+      const what = missing.length > 1 ? 'its speech models' : 'its speech model';
+      note.textContent = `The first video in this choice prepares ${what} once${size ? ` (about ${size} GB to download)` : ''}.`;
+    }
   }
 
   const chooser = h('input', { type: 'file', accept: 'video/*,.mkv,.avi,.flv,.wmv,.ts,.mts', class: 'sr', tabindex: '-1', onChange: () => {
@@ -58,8 +65,8 @@ function maker(config, onAdded) {
   function send(file) {
     if (request) return;
     problem.textContent = '';
-    if (picker.needsKey()) {
-      problem.textContent = 'Save your Groq key first, or choose This computer.';
+    if (picker.unfinished()) {
+      problem.textContent = 'Press Add model first, or choose the suggested speech model.';
       return;
     }
     if (!VIDEO.test(file.name)) {
@@ -70,11 +77,11 @@ function maker(config, onAdded) {
     const label = h('p', {}, 'Copying the video into Paluky');
     drop.replaceChildren(h('strong', {}, file.name), label, progress,
       h('button', { type: 'button', class: 'btn small', onClick: () => request.abort() }, 'Cancel'));
-    const { speech, script, engine } = picker.value();
+    const { speech, script, model } = picker.value();
     const form = new FormData();
     form.append('speech', speech);
     form.append('script', script);
-    form.append('engine', engine);
+    form.append('model', model);
     form.append('file', file);
     request = new XMLHttpRequest();
     request.open('POST', '/api/projects/upload');
@@ -101,10 +108,11 @@ function maker(config, onAdded) {
     e.preventDefault();
     problem.textContent = '';
     if (!link.value.trim()) { link.focus(); return; }
+    if (picker.unfinished()) { problem.textContent = 'Press Add model first, or choose the suggested speech model.'; return; }
     go.disabled = true;
     try {
-      const { speech, script, engine } = picker.value();
-      const made = await api('POST', '/api/projects/youtube', { url: link.value, speech, script, engine });
+      const { speech, script, model } = picker.value();
+      const made = await api('POST', '/api/projects/youtube', { url: link.value, speech, script, model });
       onAdded(made.id);
     } catch (error) {
       problem.textContent = error.message;
@@ -227,15 +235,17 @@ export function homeView(root, { config }) {
         fact(ways, 'ways to write captions across English, Hindi, Telugu and Hinglish.'),
         fact(config.styles.presets.length, 'ready-made styles. Change the font, colour, size and place of any of them.'),
         fact(config.styles.fonts.length, 'fonts included, with ones that draw Hindi and Telugu letters properly.'),
-        fact(0, 'videos need to leave your computer. Groq is only used if you choose it and add your key.'))),
+        fact(0, 'videos leave your computer. Speech models and the AI helper all run on it.'))),
     h('section', { class: 'section', id: 'how' }, h('h2', {}, 'How it works'),
       h('ol', { class: 'steps' },
-        step('Add your video', 'Say what is spoken, how to write it and who writes it. The video does not need existing captions.'),
+        step('Add your video', 'Say what is spoken and how to write it, and keep or change the speech model. The video does not need existing captions.'),
         step('Fix and style', 'Click a line to correct words. Pick a look and drag the captions where you want them.'),
         step('Export', 'Save the video with captions drawn on it, or download SRT, VTT or ASS files.'))),
     h('footer', { class: 'foot' },
       h('span', {}, 'Paluky comes from పలుకు (paluku), Telugu for speaking.'),
       h('span', {}, `Version ${config.version}`)));
 
-  return () => { title.stop(); make.stop(); videos.stop(); };
+  const depth = addDepth(root);
+
+  return () => { depth(); title.stop(); make.stop(); videos.stop(); };
 }

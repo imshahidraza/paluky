@@ -8,15 +8,6 @@ let config = null;
 let showing = '';
 let leave = null;
 
-function machine(hardware) {
-  const pill = document.getElementById('machine');
-  if (config.fake) { pill.textContent = 'Test mode'; return; }
-  const name = hardware.gpu.replace(/^NVIDIA\s+/, '').replace(/^GeForce\s+/, '').replace(/\s+Laptop GPU$/, '');
-  pill.textContent = hardware.on_card && name ? `${name}, ${Math.round(hardware.vram_gb)} GB` : hardware.text;
-  pill.title = hardware.on_card ? 'Captions are written on your graphics card.'
-    : 'Captions are written on the processor, which is slower.';
-}
-
 function route() {
   const hash = location.hash || '#/';
   const project = hash.match(/^#\/p\/([0-9a-f]{12})$/);
@@ -51,7 +42,6 @@ async function start() {
       h('button', { class: 'btn main', onClick: () => location.reload() }, 'Try again')));
     return;
   }
-  machine(config.hardware);
   window.addEventListener('hashchange', route);
   route();
 }

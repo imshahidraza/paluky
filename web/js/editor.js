@@ -4,6 +4,7 @@ import { h, api, toast, bar, percent, languagePicker } from './ui.js';
 import { createStage } from './stage.js';
 import { linesPane } from './lines.js';
 import { looksPane } from './looks.js';
+import { timelinePane } from './timeline.js';
 
 const SAVE_AFTER = 200;   // milliseconds; changes made in that time are sent together
 
@@ -25,6 +26,7 @@ export function openEditor(root, project, { config, reload }) {
   let saveTimer = null;
   let edits = 0;
   let pollTimer = null;
+  let picking = false;
 
   const saved = h('span', { class: 'saved', role: 'status' });
   const exportArea = h('div', { class: 'actions' });
@@ -42,7 +44,36 @@ export function openEditor(root, project, { config, reload }) {
     sample: config.languages.find((l) => l.key === project.speech).scripts.find((s) => s.key === project.script).sample,
     get captions() { return captions; },
 
-    /** Make a change. `tag` groups a run of small changes (typing, dragging) into one undo step. */
+    keyed: () => captions.some((c) => c.words.some((w) => w.key)),
+    /** Ask which words should be special (by Paluky's rules, or the person's AI helper) and mark them. */
+    async pick() {
+      if (picking) return;
+      picking = true;
+      saved.textContent = 'Choosing words';
+      try {
+        if (!(await save())) return;
+        const asked = edits;
+        const answer = await api('POST', `${url}/pick`);
+        if (!open) return;
+        if (edits !== asked) { toast('The captions changed while words were being chosen. Press Pick again.'); return; }
+        const chosen = new Map(answer.keys);
+        ed.apply(null, 'captions', () => captions.forEach((c) => c.words.forEach((w, i) => {
+          if (chosen.get(c.id) === i) w.key = true; else delete w.key;
+        })));
+        ed.settle();
+        lines.draw();
+        looks.draw();
+        if (answer.note) toast(answer.note, true);
+        else toast(`Special words set on ${answer.keys.length} of ${captions.length} lines. Undo brings the old ones back.`);
+      } catch (error) {
+        toast(error.message, true);
+      } finally {
+        picking = false;
+        if (saved.textContent === 'Choosing words') saved.textContent = 'Saved';
+      }
+    },
+    /** Make a change. `tag` groups a run of small changes (typing, dragging) into one undo step. `what` is
+     *  "captions", "style", "resplit", or a list of them. */
     apply(tag, what, change) {
       if (!tag || tag !== lastTag) {
         past.push(snapshot());
@@ -51,8 +82,9 @@ export function openEditor(root, project, { config, reload }) {
       }
       lastTag = tag;
       change();
-      changed(what);
+      [what].flat().forEach(changed);
       lines.history(past.length > 0, future.length > 0);
+      timeline.draw();
     },
     settle() { lastTag = null; },
     undo() { step(past, future); },
@@ -60,13 +92,17 @@ export function openEditor(root, project, { config, reload }) {
     seek(t) { stage.seek(t); },
     time() { return stage.video.currentTime; },
     playing() { return !stage.video.paused; },
-    onTime(t, playing) { lines.tick(t, playing); },
+    pause() { stage.video.pause(); },
+    onTime(t, playing) { lines.tick(t, playing); timeline.tick(t, playing); },
+    captionsMoved() { lines.draw(); },                  // words changed somewhere other than the Words tab
     styleChanged() { looks.draw(); },
+    impactChanged() { lines.draw(); },
   };
 
   const stage = createStage(ed, project.ass);
   const lines = linesPane(ed);
   const looks = looksPane(ed);
+  const timeline = timelinePane(ed);
 
   const snapshot = () => JSON.stringify({ captions, style });
 
@@ -82,6 +118,7 @@ export function openEditor(root, project, { config, reload }) {
     changed('style');
     lines.draw();
     looks.draw();
+    timeline.reset();
     lines.history(past.length > 0, future.length > 0);
   }
 
@@ -119,6 +156,7 @@ export function openEditor(root, project, { config, reload }) {
         if (edits === at) {
           captions = result.captions;
           lines.draw();
+          timeline.reset();
         } else {
           waiting.resplit = true;                  // changed while it was being re-cut: cut it again
         }
@@ -217,9 +255,10 @@ export function openEditor(root, project, { config, reload }) {
       e.preventDefault();
       go.disabled = true;
       try {
+        if (picker.unfinished()) throw new Error('Press Add model first, or choose the suggested speech model.');
         await save();
-        const { speech, script, engine } = picker.value();
-        await api('POST', `${url}/redo`, { speech, script, engine });
+        const { speech, script, model } = picker.value();
+        await api('POST', `${url}/redo`, { speech, script, model });
         dialog.close();
         reload();
       } catch (error) {
@@ -253,24 +292,60 @@ export function openEditor(root, project, { config, reload }) {
           h('button', { type: 'button', class: 'link-button', onClick: changeLanguage }, 'Change language'))),
       exportArea),
     notice,
-    h('div', { class: 'work' }, stage.element,
+    h('div', { class: 'work' }, h('div', { class: 'left' }, stage.element, timeline.element),
       h('div', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, tabButtons, saved), lines.element, looks.element)));
 
+  // ---------- keys ----------
+  // Space and the arrow keys work the video. A text box keeps them for typing (Esc leaves it). A button or slider
+  // reached with the Tab key keeps them too; one that was only clicked passes them on.
+  const TYPING = 'textarea, input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"])';
+  const CONTROL = 'button, a, summary, select, input';
+  const STEP = 2;                 // seconds the left and right arrows move
+  let pressed = -Infinity;
+  let clicked = null;
+  const pointed = () => { pressed = performance.now(); };
+  const focused = (e) => {
+    clicked = performance.now() - pressed < 700 ? e.target : null;
+    // typing elsewhere: let go of the timeline's word, so the Delete key can't remove it by surprise
+    if (e.target.matches(TYPING) && !timeline.element.contains(e.target)) timeline.deselect();
+  };
+  const actions = {
+    ' ': (e) => { if (!e.repeat) stage.toggle(); },
+    arrowleft: () => stage.seek(ed.time() - STEP),
+    arrowright: () => stage.seek(ed.time() + STEP),
+    arrowup: () => stage.volume(0.1),
+    arrowdown: () => stage.volume(-0.1),
+    delete: () => timeline.remove(),
+    backspace: () => timeline.remove(),
+    escape: () => { downloads.open = false; timeline.deselect(); },
+  };
+
   function keys(e) {
+    if (e.key === 'Tab') pressed = -Infinity;           // focus moved by keyboard, even straight after a click
     if (element.querySelector('dialog')) return;
-    const typing = e.target.closest?.('input, textarea, select');
     const key = e.key.toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y') && !e.target.closest?.('.find')) {
+    const typing = e.target.closest?.(TYPING);
+    if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y') && !e.target.closest?.('.find, .tl-input')) {
       e.preventDefault();
       if (key === 'y' || e.shiftKey) ed.redo(); else ed.undo();
-    } else if (!typing && !e.target.closest?.('button, a, summary') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (key === ' ') { e.preventDefault(); stage.toggle(); }
-      if (key === 'arrowleft' || key === 'arrowright') { e.preventDefault(); stage.seek(ed.time() + (key === 'arrowleft' ? -2 : 2)); }
+      return;
     }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (typing) {
+      if (key === 'escape' && !e.isComposing) typing.blur();
+      return;
+    }
+    const control = e.target.closest?.(CONTROL);
+    if (!actions[key] || (control && control !== clicked)) return;
+    e.preventDefault();
+    control?.blur();
+    actions[key](e);
   }
   const outside = (e) => { if (downloads.open && !downloads.contains(e.target)) downloads.open = false; };
   const leaving = (e) => { if (unsaved()) e.preventDefault(); };
   document.addEventListener('keydown', keys);
+  element.addEventListener('pointerdown', pointed, true);
+  element.addEventListener('focusin', focused);
   document.addEventListener('click', outside);
   window.addEventListener('beforeunload', leaving);
 
@@ -292,6 +367,7 @@ export function openEditor(root, project, { config, reload }) {
       document.removeEventListener('keydown', keys);
       document.removeEventListener('click', outside);
       window.removeEventListener('beforeunload', leaving);
+      timeline.close();
       stage.close();
     },
   };

@@ -1,6 +1,6 @@
 // The video with its captions on top. The captions are drawn by libass (through JASSUB), the same engine that draws
 // them into the exported video, from the same caption file, so what is seen here is what gets exported.
-import { h, clock, icon } from './ui.js';
+import { h, clock, icon, store } from './ui.js';
 import JASSUB from '/static/vendor/jassub/jassub.js';
 
 const BASE = '/static/vendor/jassub/';
@@ -15,7 +15,8 @@ export function createStage(ed, ass) {
   const muteButton = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Mute' }, icon('sound'));
   const seekBar = h('input', { type: 'range', min: '0', max: String(ed.duration), step: '0.01', value: '0', 'aria-label': 'Position in the video' });
   const time = h('span', { class: 'time' });
-  const element = h('div', { class: 'screen' }, viewport, note, h('div', { class: 'transport' }, playButton, time, seekBar, muteButton));
+  const level = h('p', { class: 'level', role: 'status', hidden: true });
+  const element = h('div', { class: 'screen' }, viewport, level, note, h('div', { class: 'transport' }, playButton, time, seekBar, muteButton));
 
   // fit the picture into the space, keeping its shape
   const size = new ResizeObserver(() => {
@@ -51,17 +52,37 @@ export function createStage(ed, ass) {
     note.textContent = 'This browser couldn’t play the video. Try Chrome or Edge. Exporting still works.';
   });
   video.addEventListener('loadedmetadata', () => {
-    // start on the first caption, so the chosen style is visible straight away
+    // start on the first caption, so the chosen style is visible straight away (a special word takes a moment to arrive)
     const first = ed.captions[0];
-    if (first && video.currentTime === 0) video.currentTime = Math.min(first.s + 0.25, first.e - 0.01);
+    if (first && video.currentTime === 0) video.currentTime = Math.min(first.s + 0.85, first.e - 0.05);
     show();
   }, { once: true });
   playButton.addEventListener('click', toggle);
-  muteButton.addEventListener('click', () => {
-    video.muted = !video.muted;
-    muteButton.replaceChildren(icon(video.muted ? 'muted' : 'sound'));
-    muteButton.setAttribute('aria-label', video.muted ? 'Turn sound on' : 'Mute');
+
+  // ---------- sound ----------
+  const within = (v) => Math.min(1, Math.max(0, v));
+  const silent = () => video.muted || video.volume === 0;
+  video.volume = within(Number(store.get('volume', 1)) || 1);
+  video.addEventListener('volumechange', () => {
+    muteButton.replaceChildren(icon(silent() ? 'muted' : 'sound'));
+    muteButton.setAttribute('aria-label', silent() ? 'Turn sound on' : 'Mute');
   });
+  muteButton.addEventListener('click', () => {
+    if (!silent()) { video.muted = true; return; }
+    video.muted = false;
+    if (video.volume === 0) video.volume = 0.5;
+  });
+  let levelTimer = null;
+  /** Louder or quieter by one step, and say how loud it is now. */
+  function volume(step) {
+    if (step > 0) video.muted = false;
+    video.volume = within(Math.round((video.volume + step) * 10) / 10);
+    store.set('volume', video.volume);
+    level.textContent = silent() ? 'Sound off' : `Volume ${Math.round(video.volume * 100)}%`;
+    level.hidden = false;
+    clearTimeout(levelTimer);
+    levelTimer = setTimeout(() => { level.hidden = true; }, 1100);
+  }
   seekBar.addEventListener('input', () => { video.currentTime = Number(seekBar.value); });
 
   // drag the picture to move the captions
@@ -109,7 +130,6 @@ export function createStage(ed, ass) {
 
   function start() {
     const all = ed.config.styles.fonts;
-    const usable = all.filter((f) => f.scripts.includes(ed.writing));
     const fallback = ed.config.styles.presets[0].styles[ed.writing].font;
     try {
       engine = new JASSUB({
@@ -120,7 +140,7 @@ export function createStage(ed, ass) {
         modernWasmUrl: `${BASE}jassub-worker-modern.wasm`,
         wasmWorkerUrl: `${BASE}jassub-worker.js`,
         modernWasmWorkerUrl: `${BASE}jassub-worker-modern.js`,
-        fonts: usable.map((f) => `/fonts/${f.file}`),
+        fonts: all.map((f) => `/fonts/${f.file}`),       // a special word may use any of them
         availableFonts: Object.fromEntries(all.map((f) => [f.ass.toLowerCase(), `/fonts/${f.file}`])),
         defaultFont: all.find((f) => f.key === fallback).ass.toLowerCase(),
         queryFonts: false,
@@ -140,6 +160,7 @@ export function createStage(ed, ass) {
     element,
     start,
     toggle,
+    volume,
     video,
     seek(t) { video.currentTime = Math.min(Math.max(0, t), ed.duration); },
     async captions(content) {
@@ -154,6 +175,7 @@ export function createStage(ed, ass) {
       }
     },
     close() {
+      clearTimeout(levelTimer);
       cancelAnimationFrame(loop);
       size.disconnect();
       video.pause();

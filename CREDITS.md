@@ -40,10 +40,15 @@ polyfill. Bundled with it: abslink (Apache-2.0), lfa-ponyfill (MIT) and throughp
 
 | Used for | Model | Maker | Licence |
 |---|---|---|---|
-| English | [faster-whisper-large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) | OpenAI; converted by Mobius Labs | MIT |
+| English, and the English stretches in Telugu + English | [faster-whisper-large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) | OpenAI; converted by Mobius Labs | MIT |
 | Roman Hindi and Hinglish | [Whisper-Hindi2Hinglish-Apex](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex) | Oriserve | Apache-2.0 |
 | Devanagari Hindi and mixed Hinglish | [Tara](https://huggingface.co/Trelis/tara) | Trelis Research | Apache-2.0 |
 | Telugu | [whisper-large-v3-vaani-telugu](https://huggingface.co/ARTPARK-IISc/whisper-large-v3-vaani-telugu) | ARTPARK, IISc | Check the model's page before commercial use |
 
-Groq is an optional outside service, used only with your own key. Paluky is not made or endorsed by Groq, YouTube or
-any of the makers above.
+A model you add yourself keeps its maker's licence; check it before commercial use.
+
+## Optional program, not included
+
+[Ollama](https://ollama.com) (MIT) can run an AI model of your choice for Paluky. The model keeps its own licence.
+
+Paluky is not made or endorsed by Ollama, YouTube or any of the makers above.

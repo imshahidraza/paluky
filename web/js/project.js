@@ -47,8 +47,9 @@ export function projectView(root, id, { config }) {
     const again = h('button', { type: 'button', class: 'btn main', onClick: async () => {
       again.disabled = true;
       try {
-        const { speech, script, engine } = picker.value();
-        await api('POST', `${url}/redo`, { speech, script, engine });
+        if (picker.unfinished()) throw new Error('Press Add model first, or choose the suggested speech model.');
+        const { speech, script, model } = picker.value();
+        await api('POST', `${url}/redo`, { speech, script, model });
         load();
       } catch (error) {
         toast(error.message, true);

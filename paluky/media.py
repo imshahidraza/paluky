@@ -182,6 +182,68 @@ def sound(video: Path, out: Path, duration: float, progress=None, stop=lambda: F
          "-af", "aresample=async=1:first_pts=0", "-f", "s16le", str(out)], duration, progress, stop)
 
 
+# ---------- the sound wave shown on the timeline ----------
+PEAKS_PER_SECOND = 100           # web/js/timeline.js reads the file at the same rate
+
+
+def _levels(read, per: int) -> bytes:
+    """The loudest point of every `per` samples of 16-bit sound, one byte each, scaled so speech can be seen."""
+    import numpy as np
+    tops, left = [], b""
+    while block := read(per * 2 * 2000):
+        data = left + block
+        whole = len(data) // (per * 2) * per * 2
+        left = data[whole:]
+        if whole:
+            samples = np.abs(np.frombuffer(data[:whole], "<i2").astype(np.int32))
+            tops.append(samples.reshape(-1, per).max(axis=1))
+    if len(left) >= 2:
+        tops.append(np.abs(np.frombuffer(left[:len(left) // 2 * 2], "<i2").astype(np.int32)).max(keepdims=True))
+    if not tops:
+        return b""
+    levels = np.concatenate(tops).astype(np.float64)
+    # a quiet recording is lifted; a few loud bangs don't set the scale; near-silence isn't blown up into noise
+    top = max(float(np.percentile(levels, 99)), 600.0)
+    return np.clip(levels / top * 255, 0, 255).astype(np.uint8).tobytes()
+
+
+def _keep(out: Path, data: bytes) -> None:
+    part = out.with_name("part-" + out.name)
+    part.write_bytes(data)
+    try:
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def wave_from_pcm(pcm: Path, out: Path, rate: int = 16000) -> None:
+    """From the plain sound made for the speech model."""
+    with open(pcm, "rb") as f:
+        _keep(out, _levels(f.read, rate // PEAKS_PER_SECOND))
+
+
+def wave(video: Path, out: Path) -> None:
+    """From the video itself, for videos captioned before there was a timeline."""
+    command = [ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error", *SAFE_INPUT, "-i", str(video),
+               "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "8000", "-af", "aresample=async=1:first_pts=0",
+               "-f", "s16le", "pipe:1"]
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=hardware.NO_WINDOW)
+    limit = threading.Timer(900, proc.kill)
+    limit.start()
+    try:
+        levels = _levels(proc.stdout.read, 8000 // PEAKS_PER_SECOND)
+        code = proc.wait()
+    finally:
+        limit.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+    if code != 0 or not levels:
+        raise MediaError("The sound of this video couldn't be read.")
+    _keep(out, levels)
+
+
 def export(video: Path, subtitles: str, out: Path, work: Path, info: dict,
            progress=None, stop=lambda: False) -> str:
     """Draw the captions into a copy of the video. Returns which encoder did it."""

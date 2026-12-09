@@ -114,11 +114,14 @@ class Site(http.server.SimpleHTTPRequestHandler):
         except OSError:
             self.send_error(404)
             return
-        start = int(wanted.split("=")[1].rstrip("-")) if wanted else 0
+        first, _, last = wanted.split("=")[1].partition("-") if wanted else ("0", "", "")
+        start, end = int(first), int(last) + 1 if last else len(data)
         self.send_response(206 if wanted else 200)
-        self.send_header("Content-Length", str(len(data) - start))
+        if wanted:
+            self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(data)}")
+        self.send_header("Content-Length", str(end - start))
         self.end_headers()
-        self.wfile.write(data[start:])
+        self.wfile.write(data[start:end])
 
 
 @pytest.fixture(scope="module")
@@ -229,3 +232,141 @@ def test_graphics_card_plan():
     assert hardware.plan({"cuda": True, "vram_gb": 4.0})[0] == ("cuda", "int8_float16")
     assert hardware.plan({"cuda": True, "vram_gb": 2.0}) == [("cpu", "int8")]
     assert hardware.plan({"cuda": False, "vram_gb": 8.0}) == [("cpu", "int8")]
+
+
+# ---------- a model the person adds ----------
+def test_add_a_model_by_name_then_get_it_ready(site, monkeypatch):
+    root, address = site
+    monkeypatch.setattr(models, "SITE", address)
+    write_model(root / "maker" / "mine" / "resolve" / "main")
+    key = models.add_own("https://huggingface.co/maker/mine/tree/main")
+    try:
+        assert key == models.add_own("maker/mine") and key.startswith("own-")
+        assert models.status()[key]["own"] and not models.ready(key)
+        models.install(key)
+        assert models.ready(key) and (config.MODELS / key / "SOURCE.txt").is_file()
+    finally:
+        models.remove_own(key)
+    assert key not in models.status() and not (config.MODELS / key).exists()
+
+
+def test_a_listed_model_is_not_added_twice():
+    assert models.add_own("Trelis/tara") == "tara"
+
+
+@pytest.mark.parametrize("source", [
+    "", "tara", "a/b/c", "../x", "a/..", "https://example.com/a/b", "//server/share", "\\\\server\\share",
+    "/\\\\server\\share", "/no/such/folder/here", "a b/c", "x" * 500])
+def test_odd_sources_are_refused(source):
+    with pytest.raises(models.ModelError):
+        models.add_own(source)
+
+
+def test_folders_that_will_not_do(tmp_path):
+    def refused(why):
+        with pytest.raises(models.ModelError, match=why):
+            models.add_own(str(tmp_path))
+
+    refused("config.json is missing")
+    (tmp_path / "config.json").write_text('{"model_type": "llama"}')
+    refused("Whisper")
+    (tmp_path / "config.json").write_text('{"model_type": "whisper", "vocab_size": 51865}')
+    (tmp_path / "pytorch_model.bin").write_bytes(b"x")
+    refused("safetensors")
+
+
+def test_a_folder_in_the_usual_form_is_converted_and_left_alone(tmp_path):
+    theirs = tmp_path / "theirs"
+    write_model(theirs)
+    before = sorted(p.name for p in theirs.iterdir())
+    key = models.add_own(str(theirs))
+    try:
+        models.install(key)
+        assert models.ready(key) and models.folder(key) == config.MODELS / key
+        assert sorted(p.name for p in theirs.iterdir()) == before
+        assert not list(config.MODELS.glob(f"{key}.*"))
+    finally:
+        models.remove_own(key)
+    assert (theirs / "model.safetensors").is_file()
+
+
+# ---------- two languages taking turns ----------
+class Heard:
+    def __init__(self, text, s, e):
+        self.words = [type("W", (), {"word": " " + w, "start": s + i * 0.1, "end": s + i * 0.1 + 0.09})()
+                      for i, w in enumerate(text.split())]
+        self.end = e
+
+
+class Listener:
+    def __init__(self, name, log):
+        self.name, self.log = name, log
+
+    def transcribe(self, sound, language, **_more):
+        self.log.append((self.name, language, round(len(sound) / worker.RATE, 1)))
+        return iter([Heard(f"{self.name} said", 0.2, 1.0)]), None
+
+
+def test_each_language_goes_to_its_own_model(monkeypatch):
+    rate, log, loaded = worker.RATE, [], []
+    audio = np.zeros(rate * 20, np.int16)
+    phrases = [(0, rate * 3), (rate * 4, rate * 7), (rate * 9, rate * 12), (rate * 14, rate * 18)]
+    monkeypatch.setattr(worker, "phrases_of", lambda _audio: phrases)
+    sure = iter(["en", "te", "te", "en"])
+    monkeypatch.setattr(worker, "language_of", lambda *_a: next(sure))
+
+    def load(folder, ways, language):
+        loaded.append(folder)
+        return Listener(folder, log), "cpu", "int8", ""
+
+    monkeypatch.setattr(worker, "load", load)
+    told = []
+    words = worker.words_in_turns(audio, {"en": "ENGLISH", "te": "TELUGU"}, [], told.append, lambda *a: None)
+    assert loaded == ["ENGLISH", "TELUGU"]                       # one after the other
+    # the two Telugu stretches are two seconds apart, so they are not joined
+    assert [(name, language) for name, language, _ in log] == [
+        ("ENGLISH", "en"), ("ENGLISH", "en"), ("TELUGU", "te"), ("TELUGU", "te")]
+    assert [w["s"] for w in words] == sorted(w["s"] for w in words)
+    assert words[0]["w"] == "ENGLISH" and "TELUGU" in [w["w"] for w in words]
+    assert all(0 <= m["progress"] <= 1 for m in told)
+
+
+def test_no_speech_loads_nothing(monkeypatch):
+    monkeypatch.setattr(worker, "phrases_of", lambda _audio: [])
+    monkeypatch.setattr(worker, "load", lambda *a: pytest.fail("nothing to listen to"))
+    assert worker.words_in_turns(np.zeros(100, np.int16), {"en": "a", "te": "b"}, [], print, print) == []
+
+
+def test_short_stretches_follow_their_neighbours():
+    rate = worker.RATE
+    phrases = [(0, rate * 3), (rate * 3, int(rate * 3.5)), (rate * 4, rate * 8)]
+    assert worker.steady(phrases, ["te", "en", "te"]) == ["te", "te", "te"]
+    assert worker.steady(phrases, ["te", "en", "en"]) == ["te", "en", "en"]
+    long = [(0, rate * 3), (rate * 3, rate * 6), (rate * 6, rate * 9)]
+    assert worker.steady(long, ["te", "en", "te"]) == ["te", "en", "te"]
+
+
+def test_neighbouring_stretches_are_put_together():
+    rate = worker.RATE
+    phrases = [(0, rate * 5), (int(rate * 5.4), rate * 9), (rate * 12, rate * 14), (rate * 14, rate * 20)]
+    assert worker.runs_of(phrases, ["te", "te", "te", "en"]) == [
+        (0, rate * 9, "te"), (rate * 12, rate * 14, "te"), (rate * 14, rate * 20, "en")]
+
+
+def test_related_indian_languages_count_together():
+    class Guess:
+        def detect_language(self, audio):
+            return "en", 0.4, [("en", 0.4), ("te", 0.25), ("kn", 0.2), ("ta", 0.1)]
+
+    assert worker.language_of(Guess(), np.zeros(10, np.int16), "te") == "te"
+
+
+def test_a_model_without_the_mixed_mark_is_left_as_it_is():
+    from faster_whisper.tokenizer import Tokenizer as Whisper
+    original = Whisper.sot_sequence
+    try:
+        worker.use_mixed_script(Whisper, required=False)
+        opening = Whisper(word_list(), True, task="transcribe", language="te").sot_sequence
+        assert len(opening) == 3
+    finally:
+        Whisper.sot_sequence = original

@@ -90,79 +90,141 @@ export function bar(value = 0) {
   return box;
 }
 
-/** The questions asked before captions are written: what is spoken, how to write it, and who does the writing. */
+/** The choice of AI helper: a model the person has in Ollama on this computer, or none. Used by the home screen and
+ *  the editor; they share `config.helper`. */
+export function helperPicker(config, onChange = () => {}) {
+  const box = h('div', { class: 'model-area' });
+
+  async function choose(model) {
+    try { config.helper = await api('PUT', '/api/settings/helper', { model }); } catch (e) { toast(e.message, true); }
+    draw();
+    onChange();
+  }
+
+  async function again() {
+    try { config.helper = await api('GET', '/api/helper'); } catch (e) { toast(e.message, true); }
+    draw();
+    onChange();
+  }
+
+  function draw() {
+    const { running, models, chosen } = config.helper;
+    const check = h('button', { type: 'button', class: 'link-button', onClick: again }, 'Check again');
+    const missing = chosen && !models.some((m) => m.name === chosen);
+    if (!running && !chosen) {
+      box.replaceChildren(h('p', { class: 'fine' }, 'Paluky uses its own rules. To use your own AI model, start ',
+        h('a', { href: 'https://ollama.com', target: '_blank', rel: 'noopener noreferrer' }, 'Ollama'),
+        ' with a model downloaded, then ', check, '.'));
+      return;
+    }
+    const select = h('select', { class: 'field', 'aria-label': 'AI helper' },
+      h('option', { value: '' }, 'None: Paluky’s own rules'),
+      models.map((m) => h('option', { value: m.name }, m.gb ? `${m.name} (${m.gb} GB)` : m.name)),
+      missing ? h('option', { value: chosen }, `${chosen} (not available now)`) : null);
+    select.value = chosen;
+    select.addEventListener('change', () => choose(select.value));
+    let note = chosen ? 'Your model picks the special words, and checks the letters in తెలుగు + English. It runs on this computer.'
+      : 'Choose one of your Ollama models to pick the special words and to check the letters in తెలుగు + English.';
+    if (!running) note = 'Ollama isn’t answering, so Paluky’s own rules are used.';
+    else if (!models.length) note = 'Ollama has no models yet. Download one in Ollama first.';
+    box.replaceChildren(select, h('p', { class: 'fine' }, `${note} `, check));
+  }
+
+  draw();
+  return box;
+}
+
+/** The questions asked before captions are written: what is spoken, how to write it, and which speech model on this
+ *  computer does the writing. `initial.picks` remembers a model for each language choice. */
 export function languagePicker(config, initial, onChange = () => {}) {
   const name = Math.random().toString(36).slice(2, 8);
   let speech = config.languages.some((l) => l.key === initial.speech) ? initial.speech : 'hinglish';
   const find = () => config.languages.find((l) => l.key === speech);
   let script = find().scripts.some((s) => s.key === initial.script) ? initial.script : find().scripts[0].key;
-  let wanted = initial.engine === 'groq' ? 'groq' : 'local';
-  const cloudCan = () => config.groq.supports.some(([a, b]) => a === speech && b === script);
-  const engine = () => (wanted === 'groq' && cloudCan() ? 'groq' : 'local');
+  const picks = { ...(initial.picks || {}) };
+  if (initial.model) picks[`${speech}/${script}`] = initial.model;
+  let adding = false;
+  const choice = () => find().scripts.find((s) => s.key === script);
+  const chosen = () => (config.models[picks[`${speech}/${script}`]] ? picks[`${speech}/${script}`] : '');
+
   const scripts = h('div', { class: 'row' });
   const scriptSet = h('fieldset', { class: 'choices' }, h('legend', {}, 'How should the captions be written?'), scripts);
-  const engines = h('div', { class: 'row' });
-  const keyArea = h('div', { class: 'key-area' });
-  const engineSet = h('fieldset', { class: 'choices' }, h('legend', {}, 'Who should write them?'), engines, keyArea);
+  const modelArea = h('div', { class: 'model-area' });
+  const modelSet = h('fieldset', { class: 'choices' }, h('legend', {}, 'Which speech model should listen?'), modelArea);
+  const helperSet = h('fieldset', { class: 'choices' }, h('legend', {}, 'AI helper (optional)'),
+    helperPicker(config, () => told()));
 
-  const radio = (group, value, checked, label, sample, change, disabled = false) => h('label', { class: 'choice' },
-    h('input', { type: 'radio', name: `${group}-${name}`, value, checked, disabled, onChange: change }),
+  const radio = (group, value, checked, label, sample, change) => h('label', { class: 'choice' },
+    h('input', { type: 'radio', name: `${group}-${name}`, value, checked, onChange: change }),
     h('span', {}, label, sample ? h('small', {}, sample) : null));
 
   const told = () => onChange(picker.value());
 
-  function drawKey() {
-    keyArea.replaceChildren();
-    if (!cloudCan()) {
-      keyArea.append(h('p', { class: 'fine' }, 'This choice is written on your computer, where a model trained for it is used.'));
-      return;
-    }
-    if (engine() !== 'groq') return;
-    keyArea.append(h('p', { class: 'fine' }, 'The sound of your video is sent to Groq and counts against your key’s limits.'));
-    if (config.groq.ready) {
-      const forget = h('button', { type: 'button', class: 'link-button', onClick: async () => {
-        try { Object.assign(config.groq, await api('DELETE', '/api/settings/groq')); } catch (e) { toast(e.message, true); }
-        drawKey();
-        told();
-      } }, 'Remove key');
-      keyArea.append(h('p', { class: 'fine' }, `Using your key ending ${config.groq.ends}. `, config.groq.saved ? forget : null));
-      return;
-    }
-    const box = h('input', { class: 'field', type: 'password', placeholder: 'Paste your Groq API key', 'aria-label': 'Groq API key', autocomplete: 'off' });
-    const save = h('button', { type: 'button', class: 'btn', onClick: () => keep() }, 'Save key');
+  function addBox() {
+    const box = h('input', { class: 'field', type: 'text', placeholder: 'maker/model-name, or a folder path', 'aria-label': 'Your speech model', autocomplete: 'off', spellcheck: 'false' });
+    const save = h('button', { type: 'button', class: 'btn', onClick: () => keep() }, 'Add model');
     async function keep() {
       if (!box.value.trim()) { box.focus(); return; }
       save.disabled = true;
+      save.textContent = 'Checking';
       try {
-        const now = await api('PUT', '/api/settings/groq', { key: box.value });
-        Object.assign(config.groq, now);
-        toast(now.note || 'Key saved on this computer.');
-        drawKey();
+        const now = await api('POST', '/api/settings/models', { source: box.value });
+        config.models = now.models;
+        picks[`${speech}/${script}`] = now.key;
+        adding = false;
+        toast('Model added. It runs on this computer.');
+        drawModels();
         told();
       } catch (e) {
         toast(e.message, true);
         save.disabled = false;
+        save.textContent = 'Add model';
       }
     }
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); keep(); } });
-    keyArea.append(h('div', { class: 'link-row' }, box, save), h('p', { class: 'fine' }, 'Make a key at ',
-      h('a', { href: 'https://console.groq.com/keys', target: '_blank', rel: 'noopener noreferrer' }, 'console.groq.com/keys'),
-      '. It is stored only on this computer.'));
+    return [h('div', { class: 'link-row' }, box, save), h('p', { class: 'fine' },
+      'Any Whisper speech model: its name on huggingface.co (like openai/whisper-large-v3), or the full path of a model folder on this computer.')];
   }
 
-  function drawEngines() {
-    const now = engine();
-    engines.replaceChildren(
-      radio('engine', 'local', now === 'local', 'This computer', 'Private and free', () => { wanted = 'local'; drawKey(); told(); }),
-      radio('engine', 'groq', now === 'groq', 'Groq', 'Your own API key', () => { wanted = 'groq'; drawKey(); told(); }, !cloudCan()));
-    drawKey();
+  function drawModels() {
+    const suggested = choice().models;
+    const named = (key) => config.models[key].name;
+    const others = Object.keys(config.models).filter((k) => !(suggested.length === 1 && suggested[0] === k));
+    const select = h('select', { class: 'field', 'aria-label': 'Speech model' },
+      h('option', { value: '' }, suggested.length > 1 ? 'Suggested: two models taking turns' : `Suggested: ${named(suggested[0])}`),
+      others.map((k) => h('option', { value: k }, config.models[k].own ? `${named(k)} (yours)` : named(k))),
+      h('option', { value: '+' }, 'Use your own model…'));
+    const key = chosen();
+    select.value = adding ? '+' : key;
+    select.addEventListener('change', () => {
+      adding = select.value === '+';
+      if (!adding) picks[`${speech}/${script}`] = select.value;
+      drawModels();
+      told();
+    });
+    const extra = [];
+    if (adding) extra.push(...addBox());
+    else if (key) {
+      const model = config.models[key];
+      const forget = h('button', { type: 'button', class: 'link-button', onClick: async () => {
+        try { config.models = (await api('DELETE', `/api/settings/models/${key}`)).models; } catch (e) { toast(e.message, true); }
+        drawModels();
+        told();
+      } }, 'Remove this model');
+      extra.push(h('p', { class: 'fine' }, 'Paluky suggests another model for this choice. If captions come out wrong, switch back. ',
+        model.own ? forget : null));
+    } else if (suggested.length > 1) {
+      extra.push(h('p', { class: 'fine' }, `${suggested.map(named).join(' and ')} each write the stretches spoken in their own language.`));
+    }
+    modelArea.replaceChildren(select, ...extra);
   }
 
   function drawScripts() {
     const options = find().scripts;
     scripts.replaceChildren(...options.map((s) => radio('script', s.key, s.key === script, s.label, s.sample, () => {
       script = s.key;
-      drawEngines();
+      adding = false;
+      drawModels();
       told();
     })));
   }
@@ -171,18 +233,19 @@ export function languagePicker(config, initial, onChange = () => {}) {
     h('div', { class: 'row' }, config.languages.map((l) => radio('speech', l.key, l.key === speech, l.label, null, () => {
       speech = l.key;
       script = find().scripts[0].key;
+      adding = false;
       drawScripts();
-      drawEngines();
+      drawModels();
       told();
     }))));
 
   drawScripts();
-  drawEngines();
+  drawModels();
   const picker = {
-    parts: [speechSet, scriptSet, engineSet],
-    value: () => ({ speech, script, engine: engine(), wanted, model: find().scripts.find((s) => s.key === script).model }),
-    /** True when Groq is chosen but there is no key yet. */
-    needsKey: () => engine() === 'groq' && !config.groq.ready,
+    parts: [speechSet, scriptSet, modelSet, helperSet],
+    value: () => ({ speech, script, model: chosen(), picks, needs: chosen() ? [chosen()] : choice().models }),
+    /** True while "your own model" is open and nothing has been added yet. */
+    unfinished: () => adding,
   };
   return picker;
 }
